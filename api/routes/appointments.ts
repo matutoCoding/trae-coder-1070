@@ -3,6 +3,11 @@ import { all, get as dbGet, run } from '../database.js'
 
 const router = Router()
 
+function timeToMinutes(t: string): number {
+  const [h, m] = t.split(':').map(Number)
+  return h * 60 + m
+}
+
 router.get('/', async (req: Request, res: Response): Promise<void> => {
   const { status, date } = req.query
   let sql = `SELECT a.*, c.name as customerName, p.name as projectName, r.name as roomName
@@ -48,9 +53,59 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     return
   }
 
+  const duplicate = dbGet(
+    'SELECT * FROM Appointment WHERE customerId = ? AND projectId = ? AND date = ? AND startTime = ? AND status NOT IN (\'cancelled\', \'rejected\')',
+    [customerId, projectId, date, startTime]
+  )
+  if (duplicate) {
+    res.status(400).json({ success: false, error: '该客户此项目此时间段已有预约' })
+    return
+  }
+
+  const existingAppts = all(
+    'SELECT * FROM Appointment WHERE date = ? AND status NOT IN (\'cancelled\', \'rejected\')',
+    [date]
+  ) as Array<{ id: number; roomId: number | null; startTime: string; endTime: string }>
+
+  const newStartMin = timeToMinutes(startTime)
+  const newEndMin = timeToMinutes(endTime)
+
+  let finalRoomId = roomId
+
+  if (roomId) {
+    const roomConflict = existingAppts.some(appt =>
+      appt.roomId === roomId &&
+      newStartMin < timeToMinutes(appt.endTime) &&
+      timeToMinutes(appt.startTime) < newEndMin
+    )
+    if (roomConflict) {
+      res.status(400).json({ success: false, error: '该操作室此时段已被预约，请选择其他操作室或时间' })
+      return
+    }
+  } else {
+    const rooms = all('SELECT * FROM Room WHERE status = \'available\'') as Array<{ id: number }>
+    let assignedRoom: number | null = null
+    for (const room of rooms) {
+      const conflict = existingAppts.some(appt =>
+        appt.roomId === room.id &&
+        newStartMin < timeToMinutes(appt.endTime) &&
+        timeToMinutes(appt.startTime) < newEndMin
+      )
+      if (!conflict) {
+        assignedRoom = room.id
+        break
+      }
+    }
+    if (!assignedRoom) {
+      res.status(400).json({ success: false, error: '该时段所有操作室均已被占用，请更换时间' })
+      return
+    }
+    finalRoomId = assignedRoom
+  }
+
   run(
     'INSERT INTO Appointment (customerId, projectId, roomId, date, startTime, endTime, status, allocationReason, createdBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [customerId, projectId, roomId || null, date, startTime, endTime, 'pending_approval', allocationReason || null, createdBy]
+    [customerId, projectId, finalRoomId || null, date, startTime, endTime, 'pending_approval', allocationReason || null, createdBy]
   )
 
   const appointment = dbGet('SELECT * FROM Appointment ORDER BY id DESC LIMIT 1') as Record<string, unknown> | undefined
@@ -125,7 +180,23 @@ router.post('/check-conflict', async (req: Request, res: Response): Promise<void
        AND a.startTime < ?
        AND a.endTime > ?`,
     [date, endTime, startTime]
-  )
+  ) as Array<{ roomId: number | null; startTime: string; endTime: string }>
+
+  const rooms = all('SELECT * FROM Room WHERE status = \'available\'') as Array<{ id: number }>
+  const newStartMin = timeToMinutes(startTime)
+  const newEndMin = timeToMinutes(endTime)
+
+  let availableRoomCount = 0
+  for (const room of rooms) {
+    const conflict = conflictingAppointments.some(appt =>
+      appt.roomId === room.id &&
+      newStartMin < timeToMinutes(appt.endTime) &&
+      timeToMinutes(appt.startTime) < newEndMin
+    )
+    if (!conflict) {
+      availableRoomCount++
+    }
+  }
 
   res.json({
     success: true,
@@ -133,6 +204,8 @@ router.post('/check-conflict', async (req: Request, res: Response): Promise<void
       hasConflict: conflictingAppointments.length > 0,
       conflictCount: conflictingAppointments.length,
       conflictingAppointments,
+      availableRoomCount,
+      hasAvailableRoom: availableRoomCount > 0,
     },
   })
 })

@@ -112,6 +112,22 @@ export default function CreateAppointment() {
     return freeRoomCount === 0;
   };
 
+  const isRoomAvailable = (roomId: number): boolean => {
+    if (!selectedProject) return false;
+    const slotStart = timeToMinutes(startTime);
+    const slotEnd = slotStart + selectedProject.durationMinutes;
+
+    for (const appt of dayAppointments) {
+      if (appt.roomId !== roomId) continue;
+      const apptStart = timeToMinutes(appt.startTime);
+      const apptEnd = timeToMinutes(appt.endTime);
+      if (hasOverlap(slotStart, slotEnd, apptStart, apptEnd)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   useEffect(() => {
     if (step === 2 && date && startTime && projectId) {
       setLoading(true);
@@ -158,6 +174,12 @@ export default function CreateAppointment() {
 
   const handleNext = () => {
     if (!validateStep()) return;
+    if (step === 1 && startTime) {
+      if (isSlotFullyOccupied(startTime)) {
+        setErrors({ startTime: '该时段所有操作室均已被占用，请选择其他时间' });
+        return;
+      }
+    }
     setStep((s) => Math.min(s + 1, 2));
   };
 
@@ -166,8 +188,33 @@ export default function CreateAppointment() {
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
     if (!validateStep()) return;
     if (recommendations.length === 0) return;
+
+    const endTime = selectedProject ? getEndTime(startTime, selectedProject.durationMinutes) : startTime;
+
+    try {
+      const conflictCheck = await api.post<{ hasAvailableRoom: boolean; availableRoomCount: number }>('/appointments/check-conflict', {
+        date,
+        startTime,
+        endTime,
+      });
+
+      if (!conflictCheck.hasAvailableRoom || conflictCheck.availableRoomCount === 0) {
+        setErrors({ submit: '该时段所有操作室均已被占用，请更换时间' });
+        return;
+      }
+
+      if (selectedRoomId && !isRoomAvailable(selectedRoomId)) {
+        setErrors({ submit: '所选操作室在该时段已被占用，请重新选择' });
+        return;
+      }
+    } catch (err: any) {
+      setErrors({ submit: err?.message || '冲突检查失败，请重试' });
+      return;
+    }
+
     setSubmitting(true);
     try {
       await api.post('/appointments', {
@@ -175,12 +222,12 @@ export default function CreateAppointment() {
         projectId: Number(projectId),
         date,
         startTime,
-        endTime: selectedProject ? getEndTime(startTime, selectedProject.durationMinutes) : startTime,
+        endTime,
         roomId: selectedRoomId,
       });
       navigate('/appointments');
-    } catch {
-      setErrors({ submit: '创建预约失败，请重试' });
+    } catch (err: any) {
+      setErrors({ submit: err?.message || '创建预约失败，请重试' });
     } finally {
       setSubmitting(false);
     }
@@ -231,7 +278,7 @@ export default function CreateAppointment() {
               <label className="block text-sm font-medium text-slate-700 mb-1">选择客户</label>
               <select
                 value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
+                onChange={(e) => { setCustomerId(e.target.value); setStartTime(''); setRecommendations([]); setSelectedRoomId(null); }}
                 className={cn(
                   'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500',
                   errors.customerId ? 'border-red-300' : 'border-slate-200'
@@ -251,7 +298,7 @@ export default function CreateAppointment() {
               <label className="block text-sm font-medium text-slate-700 mb-1">选择项目</label>
               <select
                 value={projectId}
-                onChange={(e) => { setProjectId(e.target.value); setStartTime(''); }}
+                onChange={(e) => { setProjectId(e.target.value); setStartTime(''); setRecommendations([]); setSelectedRoomId(null); }}
                 className={cn(
                   'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500',
                   errors.projectId ? 'border-red-300' : 'border-slate-200'
@@ -272,7 +319,7 @@ export default function CreateAppointment() {
               <input
                 type="date"
                 value={date}
-                onChange={(e) => { setDate(e.target.value); setStartTime(''); }}
+                onChange={(e) => { setDate(e.target.value); setStartTime(''); setRecommendations([]); setSelectedRoomId(null); }}
                 className={cn(
                   'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500',
                   errors.date ? 'border-red-300' : 'border-slate-200'

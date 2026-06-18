@@ -100,6 +100,8 @@ export default function Approvals() {
   const [approveComment, setApproveComment] = useState('');
   const [actioning, setActioning] = useState<number | null>(null);
 
+  const myRole = user ? roleFromUserRole[user.role] : null;
+
   const fetchApprovals = useCallback(async () => {
     setLoading(true);
     try {
@@ -119,13 +121,11 @@ export default function Approvals() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     fetchApprovals();
   }, [fetchApprovals]);
-
-  const myRole = user ? roleFromUserRole[user.role] : null;
 
   const pendingGroups = useMemo(
     () =>
@@ -141,7 +141,6 @@ export default function Approvals() {
     () =>
       groups.filter(
         (g) =>
-          g.appointment.status !== 'pending_approval' &&
           g.approvals.some((a) => a.userId === user?.id && a.status !== 'pending'),
       ),
     [groups, user],
@@ -158,6 +157,7 @@ export default function Approvals() {
   };
 
   const handleApprove = async (appointmentId: number, role: string) => {
+    if (role !== myRole) return;
     setActioning(appointmentId);
     try {
       await api.post(`/approvals/${appointmentId}/approve`, { role, comment: approveComment || undefined });
@@ -171,6 +171,7 @@ export default function Approvals() {
 
   const handleReject = async () => {
     if (!rejectModal || !rejectReason.trim()) return;
+    if (rejectModal.role !== myRole) return;
     setActioning(rejectModal.appointmentId);
     try {
       await api.post(`/approvals/${rejectModal.appointmentId}/reject`, {

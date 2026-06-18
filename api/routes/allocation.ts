@@ -182,9 +182,10 @@ router.post('/recommend', async (req: Request, res: Response): Promise<void> => 
     }
   })
 
-  recommendations.sort((a, b) => b.score - a.score)
+  const availableRooms = recommendations.filter(r => r.score > 0)
+  availableRooms.sort((a, b) => b.score - a.score)
 
-  res.json({ success: true, data: recommendations })
+  res.json({ success: true, data: availableRooms })
 })
 
 export default router
