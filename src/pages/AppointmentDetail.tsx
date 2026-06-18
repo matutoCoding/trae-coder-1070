@@ -1,10 +1,17 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Check, X, Clock, UserCircle, Stethoscope, Shield, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Check, X, Clock, UserCircle, Stethoscope, Shield, AlertTriangle, MonitorSmartphone } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
 import type { Appointment, Approval, Execution, AppointmentStatus } from '@/lib/types';
+
+const sourceLabels: Record<string, string> = {
+  approvals_page: '会签页',
+  detail_page: '详情页',
+  batch: '批量审批',
+  api: '接口调用',
+};
 
 const statusBadge: Record<AppointmentStatus, { label: string; cls: string }> = {
   pending_approval: { label: '待审批', cls: 'bg-amber-100 text-amber-700' },
@@ -83,7 +90,7 @@ export default function AppointmentDetail() {
     if (!pendingApproval || actionLoading) return;
     setActionLoading(true);
     try {
-      await api.post(`/approvals/${approvalId}/approve`, { role: pendingApproval.role, comment: '' });
+      await api.post(`/approvals/${approvalId}/approve`, { role: pendingApproval.role, comment: '', source: 'detail_page' });
       setSuccessMessage('审批通过成功');
       fetchData();
     } catch (err: any) {
@@ -98,7 +105,7 @@ export default function AppointmentDetail() {
     if (!pendingApproval || !rejectReason.trim() || actionLoading) return;
     setActionLoading(true);
     try {
-      await api.post(`/approvals/${approvalId}/reject`, { role: pendingApproval.role, reason: rejectReason });
+      await api.post(`/approvals/${approvalId}/reject`, { role: pendingApproval.role, reason: rejectReason, source: 'detail_page' });
       setRejectModalOpen(false);
       setRejectReason('');
       setSuccessMessage('已提交否决');
@@ -280,7 +287,18 @@ export default function AppointmentDetail() {
                       {approval.comment && (
                         <p className="text-xs text-slate-500 ml-6">备注: {approval.comment}</p>
                       )}
+                      {approval.source && approval.source !== 'api' && (
+                        <p className="text-xs text-slate-400 ml-6 flex items-center gap-1">
+                          <MonitorSmartphone className="w-3 h-3" />
+                          来源: {sourceLabels[approval.source] || approval.source}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-400 ml-6">{new Date(approval.createdAt).toLocaleString()}</p>
+                      {approval.failReason && (
+                        <p className="text-xs text-red-500 bg-red-50 ml-6 px-2 py-1 rounded">
+                          失败记录: {approval.failReason}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <p className="text-sm text-slate-400">等待审批</p>

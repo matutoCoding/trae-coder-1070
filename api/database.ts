@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS Approval (
   role TEXT NOT NULL CHECK(role IN ('consultant', 'doctor', 'dean')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
   comment TEXT,
+  source TEXT CHECK(source IN ('approvals_page', 'detail_page', 'api', 'batch')) DEFAULT 'api',
+  failReason TEXT,
   createdAt TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -157,6 +159,13 @@ export async function initDb(): Promise<Database> {
   if (fs.existsSync(DB_PATH)) {
     const fileBuffer = fs.readFileSync(DB_PATH)
     db = new SQL.Database(fileBuffer)
+    try {
+      db.run('ALTER TABLE Approval ADD COLUMN source TEXT CHECK(source IN (\'approvals_page\', \'detail_page\', \'api\', \'batch\')) DEFAULT \'api\'')
+    } catch (_) {}
+    try {
+      db.run('ALTER TABLE Approval ADD COLUMN failReason TEXT')
+    } catch (_) {}
+    persistDb()
   } else {
     db = new SQL.Database()
     db.run(DDL)

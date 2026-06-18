@@ -3,8 +3,14 @@ import { all, get as dbGet, run } from '../database.js'
 
 const router = Router()
 
+function recordFailReason(approvalId: number, failReason: string): void {
+  try {
+    run('UPDATE Approval SET failReason = ? WHERE id = ?', [failReason, approvalId])
+  } catch (_) {}
+}
+
 router.get('/', async (req: Request, res: Response): Promise<void> => {
-  const { status, userId, appointmentId, grouped } = req.query
+  const { status, userId, appointmentId, grouped, date, customerName, projectName, appointmentStatus } = req.query
   let sql = `SELECT av.*, u.name as userName, a.date as appointmentDate, a.startTime, a.endTime,
      c.name as customerName, p.name as projectName, r.name as roomName, a.status as appointmentStatus
      FROM Approval av
@@ -27,6 +33,22 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   if (appointmentId) {
     conditions.push('av.appointmentId = ?')
     params.push(appointmentId)
+  }
+  if (date) {
+    conditions.push('a.date = ?')
+    params.push(date)
+  }
+  if (customerName) {
+    conditions.push('c.name LIKE ?')
+    params.push(`%${customerName}%`)
+  }
+  if (projectName) {
+    conditions.push('p.name LIKE ?')
+    params.push(`%${projectName}%`)
+  }
+  if (appointmentStatus) {
+    conditions.push('a.status = ?')
+    params.push(appointmentStatus)
   }
 
   if (conditions.length > 0) {
@@ -61,6 +83,8 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
         role: approval.role,
         status: approval.status,
         comment: approval.comment || null,
+        source: approval.source || 'api',
+        failReason: approval.failReason || null,
         createdAt: approval.createdAt,
       })
     }
@@ -71,10 +95,10 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   res.json({ success: true, data: approvals })
 })
 
-router.post('/:id/approve', async (req: Request, res: Response): Promise<void> => {
-  const id = parseInt(req.params.id, 10)
-  let { role, comment, userId } = req.body
-
+function validateApprovalState(
+  id: number,
+  role: string | undefined,
+): { ok: boolean; error?: string; appointmentId?: number; actualRole?: string; approvalId?: number } {
   let targetApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [id]) as Record<string, unknown> | undefined
   let appointmentId: number
   let actualRole: string
@@ -85,31 +109,26 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
   } else {
     appointmentId = id
     if (!role) {
-      res.status(400).json({ success: false, error: '缺少role参数' })
-      return
+      return { ok: false, error: '缺少role参数' }
     }
     actualRole = role
   }
 
   const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId]) as Record<string, unknown> | undefined
   if (!appointment) {
-    res.status(404).json({ success: false, error: '预约不存在' })
-    return
+    return { ok: false, error: '预约不存在' }
   }
 
   if (appointment.status === 'rejected') {
-    res.status(400).json({ success: false, error: '该预约已终止，无法再进行审批' })
-    return
+    return { ok: false, error: '该预约已终止，无法再进行审批' }
   }
 
   if (appointment.status === 'approved') {
-    res.status(400).json({ success: false, error: '该预约已通过，无需重复审批' })
-    return
+    return { ok: false, error: '该预约已通过，无需重复审批' }
   }
 
   if (appointment.status !== 'pending_approval') {
-    res.status(400).json({ success: false, error: '该预约状态不允许审批' })
-    return
+    return { ok: false, error: '该预约状态不允许审批' }
   }
 
   const existingApproval = dbGet(
@@ -118,30 +137,206 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
   ) as Record<string, unknown> | undefined
 
   if (!existingApproval) {
-    res.status(404).json({ success: false, error: '审批记录不存在' })
+    return { ok: false, error: '审批记录不存在' }
+  }
+
+  return {
+    ok: true,
+    appointmentId,
+    actualRole,
+    approvalId: existingApproval.id as number,
+  }
+}
+
+router.post('/batch/approve', async (req: Request, res: Response): Promise<void> => {
+  const { approvalIds, comment, source } = req.body
+  if (!Array.isArray(approvalIds) || approvalIds.length === 0) {
+    res.status(400).json({ success: false, error: '请选择要审批的记录' })
     return
   }
 
+  const results: Array<{
+    approvalId: number
+    appointmentId?: number
+    success: boolean
+    error?: string
+  }> = []
+
+  for (const approvalId of approvalIds) {
+    try {
+      const existingApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId]) as Record<string, unknown> | undefined
+      if (!existingApproval) {
+        results.push({ approvalId, success: false, error: '审批记录不存在' })
+        continue
+      }
+
+      const validation = validateApprovalState(approvalId, existingApproval.role as string)
+      if (!validation.ok) {
+        recordFailReason(approvalId, validation.error!)
+        results.push({ approvalId, success: false, error: validation.error })
+        continue
+      }
+
+      const { appointmentId } = validation
+
+      const apt = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId]) as Record<string, unknown>
+      if (apt.status !== 'pending') {
+        const err = apt.status === 'approved' ? '您已通过该审批，不可重复操作' : '您已否决该审批，不可再通过'
+        recordFailReason(approvalId, err)
+        results.push({ approvalId, success: false, error: err })
+        continue
+      }
+
+      const approvalSource = source || 'batch'
+      run(
+        'UPDATE Approval SET status = ?, comment = ?, source = ?, failReason = NULL WHERE id = ?',
+        ['approved', comment || null, approvalSource, approvalId]
+      )
+
+      const allApprovals = all(
+        'SELECT * FROM Approval WHERE appointmentId = ?',
+        [appointmentId]
+      ) as Record<string, unknown>[]
+
+      const allApproved = allApprovals.every(a => a.status === 'approved')
+      if (allApproved) {
+        run('UPDATE Appointment SET status = ? WHERE id = ?', ['approved', appointmentId])
+      }
+
+      results.push({ approvalId, appointmentId, success: true })
+    } catch (e: any) {
+      results.push({ approvalId, success: false, error: e.message || '系统错误' })
+    }
+  }
+
+  const successCount = results.filter(r => r.success).length
+  const failCount = results.filter(r => !r.success).length
+
+  res.json({
+    success: true,
+    data: {
+      total: results.length,
+      successCount,
+      failCount,
+      results,
+    },
+  })
+})
+
+router.post('/batch/reject', async (req: Request, res: Response): Promise<void> => {
+  const { items, source } = req.body
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ success: false, error: '请选择要否决的记录' })
+    return
+  }
+
+  const results: Array<{
+    approvalId: number
+    appointmentId?: number
+    success: boolean
+    error?: string
+  }> = []
+
+  for (const item of items) {
+    const approvalId = item.approvalId || item.id
+    const reason = item.reason || item.comment
+
+    try {
+      const existingApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId]) as Record<string, unknown> | undefined
+      if (!existingApproval) {
+        results.push({ approvalId, success: false, error: '审批记录不存在' })
+        continue
+      }
+
+      const validation = validateApprovalState(approvalId, existingApproval.role as string)
+      if (!validation.ok) {
+        recordFailReason(approvalId, validation.error!)
+        results.push({ approvalId, success: false, error: validation.error })
+        continue
+      }
+
+      const { appointmentId } = validation
+
+      const apt = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId]) as Record<string, unknown>
+      if (apt.status !== 'pending') {
+        const err = apt.status === 'rejected' ? '您已否决该审批，不可重复操作' : '您已通过该审批，不可再否决'
+        recordFailReason(approvalId, err)
+        results.push({ approvalId, success: false, error: err })
+        continue
+      }
+
+      const approvalSource = source || 'batch'
+      run(
+        'UPDATE Approval SET status = ?, comment = ?, source = ?, failReason = NULL WHERE id = ?',
+        ['rejected', reason || null, approvalSource, approvalId]
+      )
+
+      run('UPDATE Appointment SET status = ?, roomId = NULL WHERE id = ?', ['rejected', appointmentId])
+
+      results.push({ approvalId, appointmentId, success: true })
+    } catch (e: any) {
+      results.push({ approvalId, success: false, error: e.message || '系统错误' })
+    }
+  }
+
+  const successCount = results.filter(r => r.success).length
+  const failCount = results.filter(r => !r.success).length
+
+  res.json({
+    success: true,
+    data: {
+      total: results.length,
+      successCount,
+      failCount,
+      results,
+    },
+  })
+})
+
+router.post('/:id/approve', async (req: Request, res: Response): Promise<void> => {
+  const id = parseInt(req.params.id, 10)
+  const { role, comment, userId, source } = req.body
+
+  const validation = validateApprovalState(id, role)
+  if (!validation.ok) {
+    if (validation.appointmentId) {
+      const existingApproval = dbGet(
+        'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
+        [validation.appointmentId, validation.actualRole]
+      ) as Record<string, unknown> | undefined
+      if (existingApproval) {
+        recordFailReason(existingApproval.id as number, validation.error!)
+      }
+    }
+    res.status(400).json({ success: false, error: validation.error })
+    return
+  }
+
+  const { appointmentId, actualRole, approvalId } = validation
+
+  const existingApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId!]) as Record<string, unknown>
   if (existingApproval.status === 'approved') {
+    recordFailReason(approvalId!, '您已通过该审批，不可重复操作')
     res.status(400).json({ success: false, error: '您已通过该审批，不可重复操作' })
     return
   }
-
   if (existingApproval.status === 'rejected') {
-    res.status(400).json({ success: false, error: '您已否决该审批，不可重复操作' })
+    recordFailReason(approvalId!, '您已否决该审批，不可再通过')
+    res.status(400).json({ success: false, error: '您已否决该审批，不可再通过' })
     return
   }
-
   if (existingApproval.status !== 'pending') {
+    recordFailReason(approvalId!, '该审批已处理')
     res.status(400).json({ success: false, error: '该审批已处理' })
     return
   }
 
-  const approvalUserId = userId || (existingApproval as Record<string, unknown>).userId
+  const approvalUserId = userId || existingApproval.userId
+  const approvalSource = source || 'api'
 
   run(
-    'UPDATE Approval SET status = ?, comment = ? WHERE appointmentId = ? AND role = ?',
-    ['approved', comment || null, appointmentId, actualRole]
+    'UPDATE Approval SET status = ?, comment = ?, source = ?, failReason = NULL WHERE id = ?',
+    ['approved', comment || null, approvalSource, approvalId]
   )
 
   const allApprovals = all(
@@ -157,84 +352,60 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
   res.json({
     success: true,
     data: {
+      id: approvalId,
       appointmentId,
       role: actualRole,
       status: 'approved',
       allApproved,
+      source: approvalSource,
     },
   })
 })
 
 router.post('/:id/reject', async (req: Request, res: Response): Promise<void> => {
   const id = parseInt(req.params.id, 10)
-  let { role, reason, comment, userId } = req.body
+  const { role, reason, comment, userId, source } = req.body
   const rejectReason = reason || comment
 
-  let targetApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [id]) as Record<string, unknown> | undefined
-  let appointmentId: number
-  let actualRole: string
-
-  if (targetApproval) {
-    appointmentId = targetApproval.appointmentId as number
-    actualRole = role || (targetApproval.role as string)
-  } else {
-    appointmentId = id
-    if (!role) {
-      res.status(400).json({ success: false, error: '缺少role参数' })
-      return
+  const validation = validateApprovalState(id, role)
+  if (!validation.ok) {
+    if (validation.appointmentId) {
+      const existingApproval = dbGet(
+        'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
+        [validation.appointmentId, validation.actualRole]
+      ) as Record<string, unknown> | undefined
+      if (existingApproval) {
+        recordFailReason(existingApproval.id as number, validation.error!)
+      }
     }
-    actualRole = role
-  }
-
-  const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId]) as Record<string, unknown> | undefined
-  if (!appointment) {
-    res.status(404).json({ success: false, error: '预约不存在' })
+    res.status(400).json({ success: false, error: validation.error })
     return
   }
 
-  if (appointment.status === 'rejected') {
-    res.status(400).json({ success: false, error: '该预约已终止，无法再进行审批' })
-    return
-  }
+  const { appointmentId, actualRole, approvalId } = validation
 
-  if (appointment.status === 'approved') {
-    res.status(400).json({ success: false, error: '该预约已通过，无法再否决' })
-    return
-  }
-
-  if (appointment.status !== 'pending_approval') {
-    res.status(400).json({ success: false, error: '该预约状态不允许审批' })
-    return
-  }
-
-  const existingApproval = dbGet(
-    'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
-    [appointmentId, actualRole]
-  ) as Record<string, unknown> | undefined
-
-  if (!existingApproval) {
-    res.status(404).json({ success: false, error: '审批记录不存在' })
-    return
-  }
-
-  if (existingApproval.status === 'approved') {
-    res.status(400).json({ success: false, error: '您已通过该审批，不可再否决' })
-    return
-  }
-
+  const existingApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [approvalId!]) as Record<string, unknown>
   if (existingApproval.status === 'rejected') {
+    recordFailReason(approvalId!, '您已否决该审批，不可重复操作')
     res.status(400).json({ success: false, error: '您已否决该审批，不可重复操作' })
     return
   }
-
+  if (existingApproval.status === 'approved') {
+    recordFailReason(approvalId!, '您已通过该审批，不可再否决')
+    res.status(400).json({ success: false, error: '您已通过该审批，不可再否决' })
+    return
+  }
   if (existingApproval.status !== 'pending') {
+    recordFailReason(approvalId!, '该审批已处理')
     res.status(400).json({ success: false, error: '该审批已处理' })
     return
   }
 
+  const approvalSource = source || 'api'
+
   run(
-    'UPDATE Approval SET status = ?, comment = ? WHERE appointmentId = ? AND role = ?',
-    ['rejected', rejectReason || null, appointmentId, actualRole]
+    'UPDATE Approval SET status = ?, comment = ?, source = ?, failReason = NULL WHERE id = ?',
+    ['rejected', rejectReason || null, approvalSource, approvalId]
   )
 
   run('UPDATE Appointment SET status = ?, roomId = NULL WHERE id = ?', ['rejected', appointmentId])
@@ -242,10 +413,12 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
   res.json({
     success: true,
     data: {
+      id: approvalId,
       appointmentId,
       role: actualRole,
       status: 'rejected',
       appointmentStatus: 'rejected',
+      source: approvalSource,
     },
   })
 })

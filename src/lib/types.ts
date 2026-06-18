@@ -51,6 +51,7 @@ export interface Appointment {
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+export type ApprovalSource = 'approvals_page' | 'detail_page' | 'api' | 'batch';
 
 export interface Approval {
   id: number;
@@ -60,6 +61,8 @@ export interface Approval {
   role: 'consultant' | 'doctor' | 'dean';
   status: ApprovalStatus;
   comment: string | null;
+  source: ApprovalSource;
+  failReason: string | null;
   createdAt: string;
   appointmentDate?: string;
   customerName?: string;
