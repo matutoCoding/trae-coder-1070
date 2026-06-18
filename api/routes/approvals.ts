@@ -91,9 +91,24 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
     actualRole = role
   }
 
-  const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId])
+  const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId]) as Record<string, unknown> | undefined
   if (!appointment) {
     res.status(404).json({ success: false, error: '预约不存在' })
+    return
+  }
+
+  if (appointment.status === 'rejected') {
+    res.status(400).json({ success: false, error: '该预约已终止，无法再进行审批' })
+    return
+  }
+
+  if (appointment.status === 'approved') {
+    res.status(400).json({ success: false, error: '该预约已通过，无需重复审批' })
+    return
+  }
+
+  if (appointment.status !== 'pending_approval') {
+    res.status(400).json({ success: false, error: '该预约状态不允许审批' })
     return
   }
 
@@ -107,7 +122,17 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
     return
   }
 
-  if ((existingApproval as Record<string, unknown>).status !== 'pending') {
+  if (existingApproval.status === 'approved') {
+    res.status(400).json({ success: false, error: '您已通过该审批，不可重复操作' })
+    return
+  }
+
+  if (existingApproval.status === 'rejected') {
+    res.status(400).json({ success: false, error: '您已否决该审批，不可重复操作' })
+    return
+  }
+
+  if (existingApproval.status !== 'pending') {
     res.status(400).json({ success: false, error: '该审批已处理' })
     return
   }
@@ -167,6 +192,21 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
     return
   }
 
+  if (appointment.status === 'rejected') {
+    res.status(400).json({ success: false, error: '该预约已终止，无法再进行审批' })
+    return
+  }
+
+  if (appointment.status === 'approved') {
+    res.status(400).json({ success: false, error: '该预约已通过，无法再否决' })
+    return
+  }
+
+  if (appointment.status !== 'pending_approval') {
+    res.status(400).json({ success: false, error: '该预约状态不允许审批' })
+    return
+  }
+
   const existingApproval = dbGet(
     'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
     [appointmentId, actualRole]
@@ -177,7 +217,17 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
     return
   }
 
-  if ((existingApproval as Record<string, unknown>).status !== 'pending') {
+  if (existingApproval.status === 'approved') {
+    res.status(400).json({ success: false, error: '您已通过该审批，不可再否决' })
+    return
+  }
+
+  if (existingApproval.status === 'rejected') {
+    res.status(400).json({ success: false, error: '您已否决该审批，不可重复操作' })
+    return
+  }
+
+  if (existingApproval.status !== 'pending') {
     res.status(400).json({ success: false, error: '该审批已处理' })
     return
   }

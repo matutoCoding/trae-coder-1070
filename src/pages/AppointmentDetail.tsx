@@ -34,6 +34,14 @@ export default function AppointmentDetail() {
   const [rejectReason, setRejectReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (errorMessage) {
+      const t = setTimeout(() => setErrorMessage(null), 4000);
+      return () => clearTimeout(t);
+    }
+  }, [errorMessage]);
 
   const fetchData = () => {
     if (!id) return;
@@ -72,20 +80,22 @@ export default function AppointmentDetail() {
 
   const handleApprove = async (approvalId: number) => {
     const pendingApproval = getPendingApprovalForUser();
-    if (!pendingApproval) return;
+    if (!pendingApproval || actionLoading) return;
     setActionLoading(true);
     try {
       await api.post(`/approvals/${approvalId}/approve`, { role: pendingApproval.role, comment: '' });
       setSuccessMessage('审批通过成功');
       fetchData();
-    } catch {} finally {
+    } catch (err: any) {
+      setErrorMessage(err?.response?.data?.error || '操作失败，请稍后重试');
+    } finally {
       setActionLoading(false);
     }
   };
 
   const handleReject = async (approvalId: number) => {
     const pendingApproval = getPendingApprovalForUser();
-    if (!pendingApproval || !rejectReason.trim()) return;
+    if (!pendingApproval || !rejectReason.trim() || actionLoading) return;
     setActionLoading(true);
     try {
       await api.post(`/approvals/${approvalId}/reject`, { role: pendingApproval.role, reason: rejectReason });
@@ -93,7 +103,9 @@ export default function AppointmentDetail() {
       setRejectReason('');
       setSuccessMessage('已提交否决');
       fetchData();
-    } catch {} finally {
+    } catch (err: any) {
+      setErrorMessage(err?.response?.data?.error || '操作失败，请稍后重试');
+    } finally {
       setActionLoading(false);
     }
   };
@@ -133,6 +145,12 @@ export default function AppointmentDetail() {
       {successMessage && (
         <div className="fixed top-4 right-4 z-50 bg-green-600 text-white px-5 py-3 rounded-lg shadow-lg animate-fade-in">
           {successMessage}
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="fixed top-4 right-4 z-50 bg-red-600 text-white px-5 py-3 rounded-lg shadow-lg animate-fade-in">
+          {errorMessage}
         </div>
       )}
 

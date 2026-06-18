@@ -95,10 +95,18 @@ export default function Approvals() {
   const [tab, setTab] = useState<TabKey>('pending');
   const [groups, setGroups] = useState<ApprovalGroup[]>([]);
   const [loading, setLoading] = useState(true);
-  const [rejectModal, setRejectModal] = useState<{ appointmentId: number; role: string } | null>(null);
+  const [rejectModal, setRejectModal] = useState<{ approvalId: number; appointmentId: number; role: string } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [approveComment, setApproveComment] = useState('');
   const [actioning, setActioning] = useState<number | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (errorMessage) {
+      const t = setTimeout(() => setErrorMessage(null), 4000);
+      return () => clearTimeout(t);
+    }
+  }, [errorMessage]);
 
   const myRole = user ? roleFromUserRole[user.role] : null;
 
@@ -156,32 +164,36 @@ export default function Approvals() {
     all: allGroups.length,
   };
 
-  const handleApprove = async (appointmentId: number, role: string) => {
+  const handleApprove = async (approvalId: number, appointmentId: number, role: string) => {
     if (role !== myRole) return;
+    if (actioning === appointmentId) return;
     setActioning(appointmentId);
     try {
-      await api.post(`/approvals/${appointmentId}/approve`, { role, comment: approveComment || undefined });
+      await api.post(`/approvals/${approvalId}/approve`, { role, comment: approveComment || undefined });
       setApproveComment('');
       fetchApprovals();
-    } catch {
+    } catch (err: any) {
+      setErrorMessage(err?.response?.data?.error || '操作失败，请稍后重试');
     } finally {
       setActioning(null);
     }
   };
 
-  const handleReject = async () => {
+  const handleReject = async (approvalId: number) => {
     if (!rejectModal || !rejectReason.trim()) return;
     if (rejectModal.role !== myRole) return;
+    if (actioning === rejectModal.appointmentId) return;
     setActioning(rejectModal.appointmentId);
     try {
-      await api.post(`/approvals/${rejectModal.appointmentId}/reject`, {
+      await api.post(`/approvals/${approvalId}/reject`, {
         role: rejectModal.role,
         reason: rejectReason,
       });
       setRejectModal(null);
       setRejectReason('');
       fetchApprovals();
-    } catch {
+    } catch (err: any) {
+      setErrorMessage(err?.response?.data?.error || '操作失败，请稍后重试');
     } finally {
       setActioning(null);
     }
@@ -218,6 +230,12 @@ export default function Approvals() {
 
   return (
     <div className="space-y-6">
+      {errorMessage && (
+        <div className="fixed top-4 right-4 z-50 bg-red-600 text-white px-5 py-3 rounded-lg shadow-lg animate-fade-in">
+          {errorMessage}
+        </div>
+      )}
+
       <h1 className="font-serif text-2xl">会签审批</h1>
 
       <div className="flex gap-2">
@@ -246,6 +264,8 @@ export default function Approvals() {
             const { appointment, approvals } = group;
             const myPending = isMyPendingApproval(approvals) && appointment.status === 'pending_approval';
             const myApproval = approvals.find((a) => a.userId === user?.id);
+            const isTerminated = appointment.status === 'rejected';
+            const isFullyApproved = appointment.status === 'approved';
 
             return (
               <div key={appointment.id} className="bg-white rounded-xl shadow-sm p-5 space-y-4">
@@ -255,6 +275,7 @@ export default function Approvals() {
                       <span className="font-medium text-slate-800">{appointment.customerName}</span>
                       <ChevronRight className="w-4 h-4 text-slate-300" />
                       <span className="text-sm text-slate-600">{appointment.projectName}</span>
+                      <span className="text-xs text-slate-400">#{appointment.id}</span>
                     </div>
                     <div className="flex items-center gap-4 text-sm text-slate-500">
                       <span>{appointment.date}</span>
@@ -262,19 +283,31 @@ export default function Approvals() {
                       {appointment.roomName && <span>{appointment.roomName}</span>}
                     </div>
                   </div>
-                  {myApproval && (
-                    <span
-                      className={`text-xs px-2 py-1 rounded-full font-medium ${
-                        myApproval.status === 'approved'
-                          ? 'bg-green-100 text-green-700'
-                          : myApproval.status === 'rejected'
-                          ? 'bg-red-100 text-red-700'
-                          : 'bg-amber-100 text-amber-700'
-                      }`}
-                    >
-                      {myApproval.status === 'approved' ? '已通过' : myApproval.status === 'rejected' ? '已否决' : '待审批'}
-                    </span>
-                  )}
+                  <div className="flex flex-col items-end gap-1">
+                    {isTerminated && (
+                      <span className="text-xs px-2 py-1 rounded-full font-medium bg-red-100 text-red-700">
+                        已终止
+                      </span>
+                    )}
+                    {isFullyApproved && (
+                      <span className="text-xs px-2 py-1 rounded-full font-medium bg-green-100 text-green-700">
+                        已完成审批
+                      </span>
+                    )}
+                    {myApproval && (
+                      <span
+                        className={`text-xs px-2 py-1 rounded-full font-medium ${
+                          myApproval.status === 'approved'
+                            ? 'bg-green-100 text-green-700'
+                            : myApproval.status === 'rejected'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {myApproval.status === 'approved' ? '已通过' : myApproval.status === 'rejected' ? '已否决' : '待审批'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-2">
@@ -297,17 +330,17 @@ export default function Approvals() {
                   </div>
                 </div>
 
-                {myPending && myRole && (
+                {myPending && myRole && myApproval && (
                   <div className="flex items-center gap-3 pt-2 border-t border-slate-100">
                     <button
-                      onClick={() => handleApprove(appointment.id, myRole)}
+                      onClick={() => handleApprove(myApproval.id, appointment.id, myRole)}
                       disabled={actioning === appointment.id}
                       className="px-5 py-2 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
                     >
                       通过
                     </button>
                     <button
-                      onClick={() => setRejectModal({ appointmentId: appointment.id, role: myRole })}
+                      onClick={() => setRejectModal({ approvalId: myApproval.id, appointmentId: appointment.id, role: myRole })}
                       disabled={actioning === appointment.id}
                       className="px-5 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
                     >
@@ -343,7 +376,7 @@ export default function Approvals() {
                 取消
               </button>
               <button
-                onClick={handleReject}
+                onClick={() => handleReject(rejectModal.approvalId)}
                 disabled={!rejectReason.trim() || actioning === rejectModal.appointmentId}
                 className="px-4 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
               >
