@@ -26,7 +26,20 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 
 router.post('/:appointmentId/pre-surgery', async (req: Request, res: Response): Promise<void> => {
   const appointmentId = parseInt(req.params.appointmentId, 10)
-  const { preSurgeryAssessment, doctorSignature } = req.body
+  const { assessmentData, preSurgeryAssessment, healthCondition, riskLevel, precautions, doctorSignature } = req.body
+
+  let finalAssessment: string | null = null
+  if (assessmentData) {
+    finalAssessment = typeof assessmentData === 'string' ? assessmentData : JSON.stringify(assessmentData)
+  } else if (preSurgeryAssessment) {
+    finalAssessment = preSurgeryAssessment
+  } else if (healthCondition) {
+    const parts: string[] = []
+    parts.push(`健康状况: ${healthCondition}`)
+    if (riskLevel) parts.push(`风险等级: ${riskLevel}`)
+    if (precautions) parts.push(`注意事项: ${precautions}`)
+    finalAssessment = parts.join('\n')
+  }
 
   const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId])
   if (!appointment) {
@@ -39,12 +52,12 @@ router.post('/:appointmentId/pre-surgery', async (req: Request, res: Response): 
   if (existingExecution) {
     run(
       'UPDATE Execution SET preSurgeryAssessment = ?, doctorSignature = ? WHERE appointmentId = ?',
-      [preSurgeryAssessment || null, doctorSignature || null, appointmentId]
+      [finalAssessment, doctorSignature || null, appointmentId]
     )
   } else {
     run(
       'INSERT INTO Execution (appointmentId, preSurgeryAssessment, doctorSignature, status) VALUES (?, ?, ?, ?)',
-      [appointmentId, preSurgeryAssessment || null, doctorSignature || null, 'pre_surgery']
+      [appointmentId, finalAssessment, doctorSignature || null, 'pre_surgery']
     )
   }
 

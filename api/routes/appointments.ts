@@ -14,8 +14,15 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   const conditions: string[] = []
 
   if (status) {
-    conditions.push('a.status = ?')
-    params.push(status)
+    const statuses = String(status).split(',').filter(s => s.trim())
+    if (statuses.length === 1) {
+      conditions.push('a.status = ?')
+      params.push(statuses[0])
+    } else {
+      const placeholders = statuses.map(() => '?').join(',')
+      conditions.push(`a.status IN (${placeholders})`)
+      params.push(...statuses)
+    }
   }
   if (date) {
     conditions.push('a.date = ?')
@@ -97,6 +104,37 @@ router.put('/:id/room', async (req: Request, res: Response): Promise<void> => {
     [id]
   )
   res.json({ success: true, data: result })
+})
+
+router.post('/check-conflict', async (req: Request, res: Response): Promise<void> => {
+  const { date, startTime, endTime } = req.body
+
+  if (!date || !startTime || !endTime) {
+    res.status(400).json({ success: false, error: '缺少必要参数' })
+    return
+  }
+
+  const conflictingAppointments = all(
+    `SELECT a.*, c.name as customerName, p.name as projectName, r.name as roomName
+     FROM Appointment a
+     LEFT JOIN Customer c ON a.customerId = c.id
+     LEFT JOIN Project p ON a.projectId = p.id
+     LEFT JOIN Room r ON a.roomId = r.id
+     WHERE a.date = ?
+       AND a.status NOT IN ('cancelled', 'rejected')
+       AND a.startTime < ?
+       AND a.endTime > ?`,
+    [date, endTime, startTime]
+  )
+
+  res.json({
+    success: true,
+    data: {
+      hasConflict: conflictingAppointments.length > 0,
+      conflictCount: conflictingAppointments.length,
+      conflictingAppointments,
+    },
+  })
 })
 
 router.get('/:id', async (req: Request, res: Response): Promise<void> => {

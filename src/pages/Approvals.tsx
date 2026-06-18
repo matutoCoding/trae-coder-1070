@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import type { Approval, Appointment } from '@/lib/types';
@@ -8,6 +8,18 @@ type TabKey = 'pending' | 'approved' | 'all';
 
 interface ApprovalGroup {
   appointment: Appointment;
+  approvals: Approval[];
+}
+
+interface GroupedApproval {
+  appointmentId: number;
+  customerName: string;
+  projectName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  roomName: string | null;
+  appointmentStatus: string;
   approvals: Approval[];
 }
 
@@ -25,6 +37,59 @@ function StatusIcon({ status }: { status: 'pending' | 'approved' | 'rejected' })
   return <Clock className="w-4 h-4 text-amber-500" />;
 }
 
+function transformGroupedToApprovalGroup(g: GroupedApproval): ApprovalGroup {
+  return {
+    appointment: {
+      id: g.appointmentId,
+      customerId: 0,
+      customerName: g.customerName,
+      projectId: 0,
+      projectName: g.projectName,
+      roomId: null,
+      roomName: g.roomName,
+      date: g.date,
+      startTime: g.startTime,
+      endTime: g.endTime,
+      status: g.appointmentStatus as Appointment['status'],
+      allocationReason: null,
+      createdBy: 0,
+      createdAt: '',
+    },
+    approvals: g.approvals,
+  };
+}
+
+function groupFlatApprovals(flat: Approval[]): ApprovalGroup[] {
+  const map = new Map<number, ApprovalGroup>();
+  for (const a of flat) {
+    let grp = map.get(a.appointmentId);
+    if (!grp) {
+      grp = {
+        appointment: {
+          id: a.appointmentId,
+          customerId: 0,
+          customerName: a.customerName ?? '',
+          projectId: 0,
+          projectName: a.projectName ?? '',
+          roomId: null,
+          roomName: null,
+          date: a.appointmentDate ?? '',
+          startTime: (a as any).startTime ?? '',
+          endTime: (a as any).endTime ?? '',
+          status: (a as any).appointmentStatus ?? 'pending_approval',
+          allocationReason: null,
+          createdBy: 0,
+          createdAt: '',
+        },
+        approvals: [],
+      };
+      map.set(a.appointmentId, grp);
+    }
+    grp.approvals.push(a);
+  }
+  return Array.from(map.values());
+}
+
 export default function Approvals() {
   const { user } = useAuth();
   const [tab, setTab] = useState<TabKey>('pending');
@@ -38,15 +103,23 @@ export default function Approvals() {
   const fetchApprovals = useCallback(async () => {
     setLoading(true);
     try {
-      const statusParam = tab === 'pending' ? '?status=pending' : '';
-      const data = await api.get<{ groups: ApprovalGroup[] }>(`/approvals${statusParam}`);
-      setGroups(data.groups ?? []);
+      const data = await api.get<GroupedApproval[] | Approval[]>('/approvals?grouped=true');
+      if (Array.isArray(data) && data.length > 0 && 'appointmentId' in data[0] && 'approvals' in data[0]) {
+        const grouped = data as GroupedApproval[];
+        setGroups(grouped.map(transformGroupedToApprovalGroup));
+      } else if (Array.isArray(data) && data.length > 0 && 'userId' in data[0]) {
+        setGroups(groupFlatApprovals(data as Approval[]));
+      } else if (Array.isArray(data)) {
+        setGroups(groupFlatApprovals(data as Approval[]));
+      } else {
+        setGroups([]);
+      }
     } catch {
       setGroups([]);
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, []);
 
   useEffect(() => {
     fetchApprovals();
@@ -54,15 +127,35 @@ export default function Approvals() {
 
   const myRole = user ? roleFromUserRole[user.role] : null;
 
-  const filteredGroups = groups.filter((g) => {
-    if (tab === 'pending') {
-      return g.approvals.some((a) => a.userId === user?.id && a.status === 'pending');
-    }
-    if (tab === 'approved') {
-      return g.approvals.some((a) => a.userId === user?.id && a.status !== 'pending');
-    }
-    return true;
-  });
+  const pendingGroups = useMemo(
+    () =>
+      groups.filter(
+        (g) =>
+          g.appointment.status === 'pending_approval' &&
+          g.approvals.some((a) => a.userId === user?.id && a.status === 'pending'),
+      ),
+    [groups, user],
+  );
+
+  const approvedGroups = useMemo(
+    () =>
+      groups.filter(
+        (g) =>
+          g.appointment.status !== 'pending_approval' &&
+          g.approvals.some((a) => a.userId === user?.id && a.status !== 'pending'),
+      ),
+    [groups, user],
+  );
+
+  const allGroups = useMemo(() => groups.filter((g) => g.approvals.length > 0), [groups]);
+
+  const filteredGroups = tab === 'pending' ? pendingGroups : tab === 'approved' ? approvedGroups : allGroups;
+
+  const counts = {
+    pending: pendingGroups.length,
+    approved: approvedGroups.length,
+    all: allGroups.length,
+  };
 
   const handleApprove = async (appointmentId: number, role: string) => {
     setActioning(appointmentId);
@@ -128,10 +221,10 @@ export default function Approvals() {
 
       <div className="flex gap-2">
         {([
-          { key: 'pending' as TabKey, label: '待我审批' },
-          { key: 'approved' as TabKey, label: '我已审批' },
-          { key: 'all' as TabKey, label: '全部' },
-        ]).map(({ key, label }) => (
+          { key: 'pending' as TabKey, label: '待我审批', count: counts.pending },
+          { key: 'approved' as TabKey, label: '我已审批', count: counts.approved },
+          { key: 'all' as TabKey, label: '全部', count: counts.all },
+        ]).map(({ key, label, count }) => (
           <button
             key={key}
             onClick={() => setTab(key)}
@@ -139,7 +232,7 @@ export default function Approvals() {
               tab === key ? 'bg-primary-700 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            {label}
+            {label} <span className="ml-1 opacity-75">({count})</span>
           </button>
         ))}
       </div>
@@ -150,7 +243,7 @@ export default function Approvals() {
         <div className="space-y-4">
           {filteredGroups.map((group) => {
             const { appointment, approvals } = group;
-            const myPending = isMyPendingApproval(approvals);
+            const myPending = isMyPendingApproval(approvals) && appointment.status === 'pending_approval';
             const myApproval = approvals.find((a) => a.userId === user?.id);
 
             return (

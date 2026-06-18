@@ -4,14 +4,15 @@ import { all, get as dbGet, run } from '../database.js'
 const router = Router()
 
 router.get('/', async (req: Request, res: Response): Promise<void> => {
-  const { status, userId } = req.query
+  const { status, userId, appointmentId, grouped } = req.query
   let sql = `SELECT av.*, u.name as userName, a.date as appointmentDate, a.startTime, a.endTime,
-     c.name as customerName, p.name as projectName
+     c.name as customerName, p.name as projectName, r.name as roomName, a.status as appointmentStatus
      FROM Approval av
      LEFT JOIN User u ON av.userId = u.id
      LEFT JOIN Appointment a ON av.appointmentId = a.id
      LEFT JOIN Customer c ON a.customerId = c.id
-     LEFT JOIN Project p ON a.projectId = p.id`
+     LEFT JOIN Project p ON a.projectId = p.id
+     LEFT JOIN Room r ON a.roomId = r.id`
   const params: unknown[] = []
   const conditions: string[] = []
 
@@ -23,6 +24,10 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     conditions.push('av.userId = ?')
     params.push(userId)
   }
+  if (appointmentId) {
+    conditions.push('av.appointmentId = ?')
+    params.push(appointmentId)
+  }
 
   if (conditions.length > 0) {
     sql += ' WHERE ' + conditions.join(' AND ')
@@ -30,12 +35,61 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   sql += ' ORDER BY av.createdAt DESC'
 
   const approvals = all(sql, params)
+
+  if (grouped === 'true') {
+    const groupedMap = new Map<number, { appointmentId: number; customerName: unknown; projectName: unknown; date: unknown; startTime: unknown; endTime: unknown; roomName: unknown; appointmentStatus: unknown; approvals: unknown[] }>()
+    for (const approval of approvals as Record<string, unknown>[]) {
+      const aptId = approval.appointmentId as number
+      if (!groupedMap.has(aptId)) {
+        groupedMap.set(aptId, {
+          appointmentId: aptId,
+          customerName: approval.customerName,
+          projectName: approval.projectName,
+          date: approval.appointmentDate,
+          startTime: approval.startTime,
+          endTime: approval.endTime,
+          roomName: approval.roomName || null,
+          appointmentStatus: approval.appointmentStatus,
+          approvals: [],
+        })
+      }
+      const group = groupedMap.get(aptId)!
+      group.approvals.push({
+        id: approval.id,
+        userId: approval.userId,
+        userName: approval.userName,
+        role: approval.role,
+        status: approval.status,
+        comment: approval.comment || null,
+        createdAt: approval.createdAt,
+      })
+    }
+    res.json({ success: true, data: Array.from(groupedMap.values()) })
+    return
+  }
+
   res.json({ success: true, data: approvals })
 })
 
-router.post('/:appointmentId/approve', async (req: Request, res: Response): Promise<void> => {
-  const appointmentId = parseInt(req.params.appointmentId, 10)
-  const { role, comment, userId } = req.body
+router.post('/:id/approve', async (req: Request, res: Response): Promise<void> => {
+  const id = parseInt(req.params.id, 10)
+  let { role, comment, userId } = req.body
+
+  let targetApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [id]) as Record<string, unknown> | undefined
+  let appointmentId: number
+  let actualRole: string
+
+  if (targetApproval) {
+    appointmentId = targetApproval.appointmentId as number
+    actualRole = role || (targetApproval.role as string)
+  } else {
+    appointmentId = id
+    if (!role) {
+      res.status(400).json({ success: false, error: '缺少role参数' })
+      return
+    }
+    actualRole = role
+  }
 
   const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId])
   if (!appointment) {
@@ -45,7 +99,7 @@ router.post('/:appointmentId/approve', async (req: Request, res: Response): Prom
 
   const existingApproval = dbGet(
     'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
-    [appointmentId, role]
+    [appointmentId, actualRole]
   ) as Record<string, unknown> | undefined
 
   if (!existingApproval) {
@@ -62,7 +116,7 @@ router.post('/:appointmentId/approve', async (req: Request, res: Response): Prom
 
   run(
     'UPDATE Approval SET status = ?, comment = ? WHERE appointmentId = ? AND role = ?',
-    ['approved', comment || null, appointmentId, role]
+    ['approved', comment || null, appointmentId, actualRole]
   )
 
   const allApprovals = all(
@@ -79,16 +133,33 @@ router.post('/:appointmentId/approve', async (req: Request, res: Response): Prom
     success: true,
     data: {
       appointmentId,
-      role,
+      role: actualRole,
       status: 'approved',
       allApproved,
     },
   })
 })
 
-router.post('/:appointmentId/reject', async (req: Request, res: Response): Promise<void> => {
-  const appointmentId = parseInt(req.params.appointmentId, 10)
-  const { role, reason, userId } = req.body
+router.post('/:id/reject', async (req: Request, res: Response): Promise<void> => {
+  const id = parseInt(req.params.id, 10)
+  let { role, reason, comment, userId } = req.body
+  const rejectReason = reason || comment
+
+  let targetApproval = dbGet('SELECT * FROM Approval WHERE id = ?', [id]) as Record<string, unknown> | undefined
+  let appointmentId: number
+  let actualRole: string
+
+  if (targetApproval) {
+    appointmentId = targetApproval.appointmentId as number
+    actualRole = role || (targetApproval.role as string)
+  } else {
+    appointmentId = id
+    if (!role) {
+      res.status(400).json({ success: false, error: '缺少role参数' })
+      return
+    }
+    actualRole = role
+  }
 
   const appointment = dbGet('SELECT * FROM Appointment WHERE id = ?', [appointmentId]) as Record<string, unknown> | undefined
   if (!appointment) {
@@ -98,7 +169,7 @@ router.post('/:appointmentId/reject', async (req: Request, res: Response): Promi
 
   const existingApproval = dbGet(
     'SELECT * FROM Approval WHERE appointmentId = ? AND role = ?',
-    [appointmentId, role]
+    [appointmentId, actualRole]
   ) as Record<string, unknown> | undefined
 
   if (!existingApproval) {
@@ -113,7 +184,7 @@ router.post('/:appointmentId/reject', async (req: Request, res: Response): Promi
 
   run(
     'UPDATE Approval SET status = ?, comment = ? WHERE appointmentId = ? AND role = ?',
-    ['rejected', reason || null, appointmentId, role]
+    ['rejected', rejectReason || null, appointmentId, actualRole]
   )
 
   run('UPDATE Appointment SET status = ?, roomId = NULL WHERE id = ?', ['rejected', appointmentId])
@@ -122,7 +193,7 @@ router.post('/:appointmentId/reject', async (req: Request, res: Response): Promi
     success: true,
     data: {
       appointmentId,
-      role,
+      role: actualRole,
       status: 'rejected',
       appointmentStatus: 'rejected',
     },

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '@/lib/api';
 import type { Appointment, Execution } from '@/lib/types';
-import { ClipboardCheck, Play, CheckCircle2, Clock, X } from 'lucide-react';
+import { ClipboardCheck, Play, CheckCircle2, Clock, X, Check } from 'lucide-react';
 
 interface PreSurgeryForm {
   healthCondition: string;
@@ -26,6 +27,13 @@ const emptyComplete: CompleteForm = {
   notes: '',
   abnormalRecord: '',
 };
+
+const workflowSteps = [
+  { key: 'approved', label: '已审批' },
+  { key: 'pre_surgery', label: '术前评估' },
+  { key: 'executing', label: '执行中' },
+  { key: 'completed', label: '已完成' },
+];
 
 function ElapsedTime({ startedAt }: { startedAt: string }) {
   const [elapsed, setElapsed] = useState('');
@@ -55,7 +63,54 @@ function ElapsedTime({ startedAt }: { startedAt: string }) {
   );
 }
 
+function WorkflowIndicator({ status, hasPreSurgery }: { status: string; hasPreSurgery: boolean }) {
+  const getStepIndex = () => {
+    if (status === 'completed') return 3;
+    if (status === 'executing') return 2;
+    if (status === 'pre_surgery' || hasPreSurgery) return 1;
+    if (status === 'approved') return 0;
+    return 0;
+  };
+
+  const currentIndex = getStepIndex();
+
+  return (
+    <div className="flex items-center gap-1 py-2">
+      {workflowSteps.map((step, idx) => (
+        <div key={step.key} className="flex items-center flex-1">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div
+              className={`w-5 h-5 rounded-full flex items-center justify-center text-xs shrink-0 ${
+                idx <= currentIndex
+                  ? 'bg-primary-600 text-white'
+                  : 'bg-slate-200 text-slate-400'
+              }`}
+            >
+              {idx < currentIndex ? <Check className="w-3 h-3" /> : idx + 1}
+            </div>
+            <span
+              className={`text-xs truncate ${
+                idx <= currentIndex ? 'text-primary-700 font-medium' : 'text-slate-400'
+              }`}
+            >
+              {step.label}
+            </span>
+          </div>
+          {idx < workflowSteps.length - 1 && (
+            <div
+              className={`flex-1 h-0.5 mx-1 ${
+                idx < currentIndex ? 'bg-primary-500' : 'bg-slate-200'
+              }`}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function ExecutionPage() {
+  const [searchParams] = useSearchParams();
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [executions, setExecutions] = useState<Execution[]>([]);
   const [loading, setLoading] = useState(true);
@@ -65,11 +120,14 @@ export default function ExecutionPage() {
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyComplete);
   const [actioning, setActioning] = useState<number | null>(null);
 
+  const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const targetAppointmentId = searchParams.get('appointmentId');
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [apptsRes, execsRes] = await Promise.all([
-        api.get<Appointment[]>('/appointments?status=pre_surgery,approved,executing'),
+        api.get<Appointment[]>('/appointments?status=approved,pre_surgery,executing'),
         api.get<Execution[]>('/executions'),
       ]);
       setAppointments(apptsRes);
@@ -85,6 +143,16 @@ export default function ExecutionPage() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    if (targetAppointmentId && !loading) {
+      const id = Number(targetAppointmentId);
+      const el = cardRefs.current[id];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [targetAppointmentId, loading, appointments, executions]);
 
   const getExecution = (appointmentId: number) => executions.find((e) => e.appointmentId === appointmentId);
 
@@ -132,6 +200,40 @@ export default function ExecutionPage() {
     }
   };
 
+  const isHighlighted = (id: number) => targetAppointmentId && Number(targetAppointmentId) === id;
+
+  const renderCardBase = (apt: Appointment, exec: Execution | undefined) => {
+    const hasPreSurgery = !!exec?.preSurgeryAssessment;
+    return (
+      <>
+        <WorkflowIndicator status={apt.status} hasPreSurgery={hasPreSurgery} />
+        <div className="flex items-start justify-between">
+          <div className="space-y-1">
+            <div className="font-medium text-slate-800">
+              {apt.customerName} - {apt.projectName}
+            </div>
+            <div className="flex items-center gap-4 text-sm text-slate-500">
+              <span>{apt.date}</span>
+              <span>{apt.startTime} - {apt.endTime}</span>
+              {apt.roomName && <span>{apt.roomName}</span>}
+            </div>
+          </div>
+          <span
+            className={`text-xs px-2 py-1 rounded-full font-medium ${
+              apt.status === 'approved'
+                ? 'bg-green-100 text-green-700'
+                : apt.status === 'pre_surgery'
+                ? 'bg-blue-100 text-blue-700'
+                : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            {apt.status === 'approved' ? '已审批' : apt.status === 'pre_surgery' ? '术前评估' : '执行中'}
+          </span>
+        </div>
+      </>
+    );
+  };
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -162,30 +264,17 @@ export default function ExecutionPage() {
             {pendingAppointments.map((apt) => {
               const exec = getExecution(apt.id);
               const hasPreSurgery = !!exec?.preSurgeryAssessment;
+              const highlighted = isHighlighted(apt.id);
 
               return (
-                <div key={apt.id} className="bg-white rounded-xl shadow-sm p-5 space-y-3">
-                  <div className="flex items-start justify-between">
-                    <div className="space-y-1">
-                      <div className="font-medium text-slate-800">
-                        {apt.customerName} - {apt.projectName}
-                      </div>
-                      <div className="flex items-center gap-4 text-sm text-slate-500">
-                        <span>{apt.date}</span>
-                        <span>{apt.startTime} - {apt.endTime}</span>
-                        {apt.roomName && <span>{apt.roomName}</span>}
-                      </div>
-                    </div>
-                    <span
-                      className={`text-xs px-2 py-1 rounded-full font-medium ${
-                        apt.status === 'approved'
-                          ? 'bg-green-100 text-green-700'
-                          : 'bg-blue-100 text-blue-700'
-                      }`}
-                    >
-                      {apt.status === 'approved' ? '已审批' : '术前评估'}
-                    </span>
-                  </div>
+                <div
+                  key={apt.id}
+                  ref={(el) => { cardRefs.current[apt.id] = el; }}
+                  className={`bg-white rounded-xl shadow-sm p-5 space-y-3 transition-all duration-300 ${
+                    highlighted ? 'ring-2 ring-primary-500 ring-offset-2 shadow-md' : ''
+                  }`}
+                >
+                  {renderCardBase(apt, exec)}
 
                   <div className="flex items-center gap-3 pt-2 border-t border-slate-100">
                     {apt.status === 'approved' && !hasPreSurgery && (
@@ -223,9 +312,17 @@ export default function ExecutionPage() {
           <div className="space-y-3">
             {executingAppointments.map((apt) => {
               const exec = getExecution(apt.id);
+              const highlighted = isHighlighted(apt.id);
 
               return (
-                <div key={apt.id} className="bg-white rounded-xl shadow-sm p-5 space-y-3 border-l-4 border-primary-500">
+                <div
+                  key={apt.id}
+                  ref={(el) => { cardRefs.current[apt.id] = el; }}
+                  className={`bg-white rounded-xl shadow-sm p-5 space-y-3 border-l-4 border-primary-500 transition-all duration-300 ${
+                    highlighted ? 'ring-2 ring-primary-500 ring-offset-2 shadow-md' : ''
+                  }`}
+                >
+                  <WorkflowIndicator status={apt.status} hasPreSurgery={true} />
                   <div className="flex items-start justify-between">
                     <div className="space-y-1">
                       <div className="font-medium text-slate-800">

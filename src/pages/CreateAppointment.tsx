@@ -1,9 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Star, AlertTriangle } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { Customer, Project, Room, RoomRecommendation } from '@/lib/types';
+import type { Customer, Project, Room, RoomRecommendation, Appointment } from '@/lib/types';
 
 const steps = ['选择信息', '选择时间', '分配操作室'];
 
@@ -18,28 +18,46 @@ function generateTimeSlots(): string[] {
 
 const timeSlots = generateTimeSlots();
 
+const timeToMinutes = (t: string): number => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+
+const hasOverlap = (
+  startA: number,
+  endA: number,
+  startB: number,
+  endB: number
+): boolean => {
+  return startA < endB && startB < endA;
+};
+
 export default function CreateAppointment() {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [customerId, setCustomerId] = useState('');
   const [projectId, setProjectId] = useState('');
   const [date, setDate] = useState('');
   const [startTime, setStartTime] = useState('');
-  const [bookedSlots, setBookedSlots] = useState<string[]>([]);
+  const [dayAppointments, setDayAppointments] = useState<Appointment[]>([]);
   const [recommendations, setRecommendations] = useState<RoomRecommendation[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [slotsLoading, setSlotsLoading] = useState(false);
 
   useEffect(() => {
     api.get<Customer[]>('/customers').then(setCustomers).catch(() => {});
     api.get<Project[]>('/projects').then(setProjects).catch(() => {});
+    api.get<Room[]>('/rooms').then(setRooms).catch(() => {});
   }, []);
 
   const selectedProject = projects.find((p) => p.id === Number(projectId));
+  const activeRooms = useMemo(() => rooms.filter((r) => r.status === 'available'), [rooms]);
 
   const getEndTime = (start: string, duration: number): string => {
     const [h, m] = start.split(':').map(Number);
@@ -58,23 +76,41 @@ export default function CreateAppointment() {
     });
   };
 
-  const isSlotBooked = (slot: string): boolean => {
-    if (!selectedProject) return bookedSlots.includes(slot);
-    const slotMinutes = parseInt(slot.split(':')[0]) * 60 + parseInt(slot.split(':')[1]);
-    return bookedSlots.some((booked) => {
-      const bookedStart = parseInt(booked.split(':')[0]) * 60 + parseInt(booked.split(':')[1]);
-      const bookedEnd = bookedStart + selectedProject.durationMinutes;
-      return slotMinutes >= bookedStart && slotMinutes < bookedEnd;
-    });
-  };
-
   useEffect(() => {
-    if (date && projectId && step >= 1) {
-      api.get<string[]>(`/appointments/slots?date=${date}&projectId=${projectId}`)
-        .then(setBookedSlots)
-        .catch(() => setBookedSlots([]));
+    if (date && step >= 1) {
+      setSlotsLoading(true);
+      api.get<Appointment[]>(`/appointments?date=${date}`)
+        .then((appts) => {
+          const filtered = appts.filter(
+            (a) => a.status !== 'cancelled' && a.status !== 'rejected'
+          );
+          setDayAppointments(filtered);
+        })
+        .catch(() => setDayAppointments([]))
+        .finally(() => setSlotsLoading(false));
+    } else {
+      setDayAppointments([]);
     }
-  }, [date, projectId, step]);
+  }, [date, step]);
+
+  const isSlotFullyOccupied = (slot: string): boolean => {
+    if (!selectedProject || activeRooms.length === 0) return true;
+    const slotStart = timeToMinutes(slot);
+    const slotEnd = slotStart + selectedProject.durationMinutes;
+    const busyRoomIds = new Set<number>();
+
+    for (const appt of dayAppointments) {
+      if (!appt.roomId) continue;
+      const apptStart = timeToMinutes(appt.startTime);
+      const apptEnd = timeToMinutes(appt.endTime);
+      if (hasOverlap(slotStart, slotEnd, apptStart, apptEnd)) {
+        busyRoomIds.add(appt.roomId);
+      }
+    }
+
+    const freeRoomCount = activeRooms.filter((r) => !busyRoomIds.has(r.id)).length;
+    return freeRoomCount === 0;
+  };
 
   useEffect(() => {
     if (step === 2 && date && startTime && projectId) {
@@ -88,12 +124,19 @@ export default function CreateAppointment() {
           setRecommendations(recs);
           if (recs.length > 0) {
             setSelectedRoomId(recs[0].room.id);
+          } else {
+            setSelectedRoomId(null);
           }
         })
-        .catch(() => setRecommendations([]))
+        .catch(() => {
+          setRecommendations([]);
+          setSelectedRoomId(null);
+        })
         .finally(() => setLoading(false));
     }
   }, [step, date, startTime, projectId]);
+
+  const noRoomsAvailable = step === 2 && !loading && recommendations.length === 0;
 
   const validateStep = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -105,6 +148,9 @@ export default function CreateAppointment() {
       if (!startTime) newErrors.startTime = '请选择时间';
     } else if (step === 2) {
       if (!selectedRoomId) newErrors.roomId = '请选择操作室';
+      if (recommendations.length === 0 && !loading) {
+        newErrors.roomId = '该时段无可用操作室';
+      }
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -121,6 +167,7 @@ export default function CreateAppointment() {
 
   const handleSubmit = async () => {
     if (!validateStep()) return;
+    if (recommendations.length === 0) return;
     setSubmitting(true);
     try {
       await api.post('/appointments', {
@@ -204,7 +251,7 @@ export default function CreateAppointment() {
               <label className="block text-sm font-medium text-slate-700 mb-1">选择项目</label>
               <select
                 value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
+                onChange={(e) => { setProjectId(e.target.value); setStartTime(''); }}
                 className={cn(
                   'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500',
                   errors.projectId ? 'border-red-300' : 'border-slate-200'
@@ -225,7 +272,7 @@ export default function CreateAppointment() {
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => { setDate(e.target.value); setStartTime(''); }}
                 className={cn(
                   'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500',
                   errors.date ? 'border-red-300' : 'border-slate-200'
@@ -240,34 +287,51 @@ export default function CreateAppointment() {
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-3">选择时间</label>
             {errors.startTime && <p className="text-red-500 text-xs mb-3">{errors.startTime}</p>}
-            <div className="grid grid-cols-6 gap-2">
-              {getAvailableSlots().map((slot) => {
-                const booked = isSlotBooked(slot);
-                const selected = startTime === slot;
-                return (
-                  <button
+            {slotsLoading ? (
+              <div className="grid grid-cols-6 gap-2">
+                {getAvailableSlots().map((slot) => (
+                  <div
                     key={slot}
-                    disabled={booked}
-                    onClick={() => setStartTime(slot)}
-                    className={cn(
-                      'px-3 py-2 rounded-lg text-sm border transition-colors',
-                      booked
-                        ? 'bg-slate-100 text-slate-300 border-slate-100 cursor-not-allowed'
-                        : selected
-                        ? 'bg-primary-700 text-white border-primary-700'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-primary-300'
-                    )}
+                    className="px-3 py-2 rounded-lg text-sm border border-slate-100 bg-slate-50 text-slate-300 animate-pulse"
                   >
                     {slot}
-                  </button>
-                );
-              })}
-            </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-6 gap-2">
+                {getAvailableSlots().map((slot) => {
+                  const fullyOccupied = isSlotFullyOccupied(slot);
+                  const selected = startTime === slot;
+                  const disabled = fullyOccupied;
+                  return (
+                    <button
+                      key={slot}
+                      disabled={disabled}
+                      onClick={() => setStartTime(slot)}
+                      className={cn(
+                        'px-3 py-2 rounded-lg text-sm border transition-colors',
+                        disabled
+                          ? 'bg-slate-100 text-slate-400 border-slate-100 opacity-50 cursor-not-allowed'
+                          : selected
+                          ? 'bg-primary-700 text-white border-primary-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-primary-300 hover:bg-primary-50'
+                      )}
+                    >
+                      {slot}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {selectedProject && startTime && (
               <p className="text-sm text-slate-500 mt-3">
                 预计时段: {startTime} - {getEndTime(startTime, selectedProject.durationMinutes)}（{selectedProject.durationMinutes}分钟）
               </p>
             )}
+            <p className="text-xs text-slate-400 mt-2">
+              灰色时段表示该时段所有操作室均已被占用
+            </p>
           </div>
         )}
 
@@ -275,6 +339,17 @@ export default function CreateAppointment() {
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-3">推荐操作室</label>
             {errors.roomId && <p className="text-red-500 text-xs mb-3">{errors.roomId}</p>}
+
+            {noRoomsAvailable && (
+              <div className="mb-4 flex items-start gap-3 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-red-500" />
+                <div className="space-y-1">
+                  <p className="font-medium text-sm">该时段所有操作室均已被占用，请更换时间</p>
+                  <p className="text-xs text-red-600">请返回上一步选择其他日期或时间段</p>
+                </div>
+              </div>
+            )}
+
             {loading ? (
               <div className="space-y-3">
                 {Array.from({ length: 3 }).map((_, i) => (
@@ -361,11 +436,11 @@ export default function CreateAppointment() {
         ) : (
           <button
             onClick={handleSubmit}
-            disabled={submitting}
+            disabled={submitting || noRoomsAvailable}
             className={cn(
               'px-6 py-2 rounded-lg text-sm font-medium transition-colors',
-              submitting
-                ? 'bg-primary-300 text-white cursor-not-allowed'
+              submitting || noRoomsAvailable
+                ? 'bg-slate-300 text-white cursor-not-allowed'
                 : 'bg-primary-700 text-white hover:bg-primary-800'
             )}
           >

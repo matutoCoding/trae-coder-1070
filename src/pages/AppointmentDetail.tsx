@@ -33,6 +33,7 @@ export default function AppointmentDetail() {
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const fetchData = () => {
     if (!id) return;
@@ -44,8 +45,16 @@ export default function AppointmentDetail() {
       .then(([apt, apprvs]) => {
         setAppointment(apt);
         setApprovals(apprvs);
-        if (apt.status === 'pre_surgery' || apt.status === 'executing' || apt.status === 'completed') {
-          return api.get<Execution>(`/executions?appointmentId=${id}`).then(setExecution).catch(() => {});
+        if (apt.status === 'approved' || apt.status === 'pre_surgery' || apt.status === 'executing' || apt.status === 'completed') {
+          return api.get<Execution | Execution[]>(`/executions?appointmentId=${id}`)
+            .then((data) => {
+              if (Array.isArray(data)) {
+                setExecution(data[0] || null);
+              } else {
+                setExecution(data);
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => setAppointment(null))
@@ -54,10 +63,20 @@ export default function AppointmentDetail() {
 
   useEffect(fetchData, [id]);
 
+  useEffect(() => {
+    if (successMessage) {
+      const timer = setTimeout(() => setSuccessMessage(null), 3000);
+      return () => clearTimeout(timer);
+    }
+  }, [successMessage]);
+
   const handleApprove = async (approvalId: number) => {
+    const pendingApproval = getPendingApprovalForUser();
+    if (!pendingApproval) return;
     setActionLoading(true);
     try {
-      await api.post(`/approvals/${approvalId}/approve`, { comment: '' });
+      await api.post(`/approvals/${approvalId}/approve`, { role: pendingApproval.role, comment: '' });
+      setSuccessMessage('审批通过成功');
       fetchData();
     } catch {} finally {
       setActionLoading(false);
@@ -65,12 +84,14 @@ export default function AppointmentDetail() {
   };
 
   const handleReject = async (approvalId: number) => {
-    if (!rejectReason.trim()) return;
+    const pendingApproval = getPendingApprovalForUser();
+    if (!pendingApproval || !rejectReason.trim()) return;
     setActionLoading(true);
     try {
-      await api.post(`/approvals/${approvalId}/reject`, { comment: rejectReason });
+      await api.post(`/approvals/${approvalId}/reject`, { role: pendingApproval.role, reason: rejectReason });
       setRejectModalOpen(false);
       setRejectReason('');
+      setSuccessMessage('已提交否决');
       fetchData();
     } catch {} finally {
       setActionLoading(false);
@@ -109,6 +130,12 @@ export default function AppointmentDetail() {
 
   return (
     <div className="space-y-6">
+      {successMessage && (
+        <div className="fixed top-4 right-4 z-50 bg-green-600 text-white px-5 py-3 rounded-lg shadow-lg animate-fade-in">
+          {successMessage}
+        </div>
+      )}
+
       <div className="flex items-center gap-3">
         <button
           onClick={() => navigate('/appointments')}
@@ -228,11 +255,14 @@ export default function AppointmentDetail() {
                   </div>
                   {approval ? (
                     <div className="space-y-1">
-                      <p className="text-sm text-slate-600">{approval.userName}</p>
+                      <div className="flex items-center gap-2">
+                        <UserCircle className="w-4 h-4 text-slate-400" />
+                        <p className="text-sm text-slate-700 font-medium">{approval.userName}</p>
+                      </div>
                       {approval.comment && (
-                        <p className="text-xs text-slate-500">备注: {approval.comment}</p>
+                        <p className="text-xs text-slate-500 ml-6">备注: {approval.comment}</p>
                       )}
-                      <p className="text-xs text-slate-400">{new Date(approval.createdAt).toLocaleString()}</p>
+                      <p className="text-xs text-slate-400 ml-6">{new Date(approval.createdAt).toLocaleString()}</p>
                     </div>
                   ) : (
                     <p className="text-sm text-slate-400">等待审批</p>
